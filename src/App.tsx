@@ -1,19 +1,24 @@
-import { Mic, MicOff, Pause, Radio } from "lucide-react";
+import { Play, Radio, Square } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 type InputMode = "idle" | "microphone" | "demo";
-type MusicianKind = "drums" | "guitar" | "bass" | "keys";
-type MemberLevels = Record<MusicianKind, number>;
+type VoicePart = "low" | "mid" | "high";
+type VoiceLevels = Record<VoicePart, number>;
+type MouthShape = "closed" | "open" | "wide" | "round";
 
-type BandInputState = {
+type ChoirInputState = {
   volume: number;
   smoothedVolume: number;
+  pitch: number | null;
+  trustedPitch: number | null;
   peak: boolean;
   peakStrength: number;
-  soundDurationMs: number;
-  stability: number;
-  memberLevels: MemberLevels;
+  voiceLevels: VoiceLevels;
+  mouthShape: MouthShape;
   isActive: boolean;
+  isChoir: boolean;
+  silenceMs: number;
+  activePart: VoicePart | null;
   mode: InputMode;
   error?: string;
 };
@@ -22,47 +27,174 @@ type AudioRuntime = {
   context: AudioContext;
   analyser: AnalyserNode;
   stream: MediaStream;
-  data: Uint8Array;
+  data: Float32Array;
+  frequencyData: Float32Array;
   animationId: number;
 };
 
-const idleState: BandInputState = {
+const emptyVoiceLevels: VoiceLevels = {
+  low: 0,
+  mid: 0,
+  high: 0,
+};
+
+const idleState: ChoirInputState = {
   volume: 0,
   smoothedVolume: 0,
+  pitch: null,
+  trustedPitch: null,
   peak: false,
   peakStrength: 0,
-  soundDurationMs: 0,
-  stability: 0,
-  memberLevels: {
-    drums: 0,
-    guitar: 0,
-    bass: 0,
-    keys: 0,
-  },
+  voiceLevels: emptyVoiceLevels,
+  mouthShape: "closed",
   isActive: false,
+  isChoir: false,
+  silenceMs: 5000,
+  activePart: null,
   mode: "idle",
 };
 
 const clamp01 = (value: number) => Math.max(0, Math.min(1, value));
 const soundGate = 0.055;
+const choirVolumeGate = 0.68;
+const choirInstantGate = 0.78;
+const trustedPitchHoldMs = 450;
+const listeningGraceMs = 5000;
 
-function useBandInput() {
+function detectPitch(buffer: Float32Array, sampleRate: number, rms: number) {
+  if (rms < 0.012) return null;
+
+  const minFrequency = 80;
+  const maxFrequency = 800;
+  const minLag = Math.floor(sampleRate / maxFrequency);
+  const maxLag = Math.floor(sampleRate / minFrequency);
+  const yinThreshold = 0.13;
+  const difference = new Float32Array(maxLag + 1);
+  const normalized = new Float32Array(maxLag + 1);
+
+  for (let lag = minLag; lag <= maxLag; lag += 1) {
+    let sum = 0;
+    for (let index = 0; index < buffer.length - lag; index += 1) {
+      const delta = buffer[index] - buffer[index + lag];
+      sum += delta * delta;
+    }
+    difference[lag] = sum;
+  }
+
+  let runningTotal = 0;
+  let bestLag = -1;
+  let bestValue = Number.POSITIVE_INFINITY;
+
+  for (let lag = minLag; lag <= maxLag; lag += 1) {
+    runningTotal += difference[lag];
+    normalized[lag] = runningTotal > 0 ? (difference[lag] * lag) / runningTotal : 1;
+
+    if (normalized[lag] < bestValue) {
+      bestValue = normalized[lag];
+      bestLag = lag;
+    }
+
+    if (normalized[lag] < yinThreshold) {
+      while (lag + 1 <= maxLag && normalized[lag + 1] < normalized[lag]) {
+        lag += 1;
+      }
+      bestLag = lag;
+      bestValue = normalized[lag];
+      break;
+    }
+  }
+
+  if (bestLag < 0 || bestValue > 0.28) return null;
+
+  const previous = normalized[bestLag - 1] ?? normalized[bestLag];
+  const next = normalized[bestLag + 1] ?? normalized[bestLag];
+  const divisor = previous + next - 2 * normalized[bestLag];
+  const refinedLag = divisor === 0 ? bestLag : bestLag + (previous - next) / (2 * divisor);
+  const pitch = sampleRate / refinedLag;
+
+  return pitch >= minFrequency && pitch <= maxFrequency ? pitch : null;
+}
+
+function getVoicePart(pitch: number | null): VoicePart | null {
+  if (pitch === null) return null;
+  if (pitch >= 80 && pitch < 180) return "low";
+  if (pitch >= 180 && pitch < 360) return "mid";
+  if (pitch >= 360 && pitch <= 800) return "high";
+  return null;
+}
+
+function getMouthShape(frequencyData: Float32Array | null, sampleRate: number, rms: number, pitch: number | null): MouthShape {
+  if (rms < 0.012) return "closed";
+  if (!frequencyData) return "open";
+
+  const binHz = sampleRate / (frequencyData.length * 2);
+  let lowEnergy = 0;
+  let midEnergy = 0;
+  let highEnergy = 0;
+  let totalEnergy = 0;
+  let weightedFrequency = 0;
+
+  for (let index = 0; index < frequencyData.length; index += 1) {
+    const frequency = index * binHz;
+    if (frequency < 80 || frequency > 5000) continue;
+
+    const amplitude = 10 ** (frequencyData[index] / 20);
+    const energy = amplitude * amplitude;
+    totalEnergy += energy;
+    weightedFrequency += energy * frequency;
+
+    if (frequency < 650) {
+      lowEnergy += energy;
+    } else if (frequency < 1800) {
+      midEnergy += energy;
+    } else {
+      highEnergy += energy;
+    }
+  }
+
+  if (totalEnergy <= 0) return "open";
+
+  const lowRatio = lowEnergy / totalEnergy;
+  const midRatio = midEnergy / totalEnergy;
+  const highRatio = highEnergy / totalEnergy;
+  const centroid = weightedFrequency / totalEnergy;
+
+  if (highRatio > 0.34 || centroid > 1900 || (pitch !== null && pitch > 430 && highRatio > 0.22)) return "wide";
+  if (lowRatio > 0.48 || (pitch !== null && pitch < 220 && midRatio < 0.42)) return "round";
+  if (midRatio > 0.5 && lowRatio > highRatio) return "round";
+  return "open";
+}
+
+function useChoirInput() {
   const [sensitivity, setSensitivity] = useState(1.25);
-  const [state, setState] = useState<BandInputState>(idleState);
+  const [state, setState] = useState<ChoirInputState>(idleState);
   const runtimeRef = useRef<AudioRuntime | null>(null);
   const demoFrameRef = useRef(0);
   const smoothRef = useRef(0);
   const historyRef = useRef<number[]>([]);
-  const audibleSinceRef = useRef<number | null>(null);
   const lastAudibleAtRef = useRef(0);
   const lastPeakAtRef = useRef(0);
   const peakUntilRef = useRef(0);
   const peakStrengthRef = useRef(0);
+  const trustedPitchRef = useRef<number | null>(null);
+  const trustedPitchAtRef = useRef(0);
+  const inputGenerationRef = useRef(0);
   const sensitivityRef = useRef(sensitivity);
 
   useEffect(() => {
     sensitivityRef.current = sensitivity;
   }, [sensitivity]);
+
+  const resetTracking = () => {
+    smoothRef.current = 0;
+    historyRef.current = [];
+    lastAudibleAtRef.current = 0;
+    lastPeakAtRef.current = 0;
+    peakUntilRef.current = 0;
+    peakStrengthRef.current = 0;
+    trustedPitchRef.current = null;
+    trustedPitchAtRef.current = 0;
+  };
 
   const stopRuntime = () => {
     const runtime = runtimeRef.current;
@@ -82,38 +214,16 @@ function useBandInput() {
   };
 
   const pause = () => {
+    inputGenerationRef.current += 1;
     stopRuntime();
     stopDemo();
-    smoothRef.current = 0;
-    historyRef.current = [];
-    audibleSinceRef.current = null;
-    lastAudibleAtRef.current = 0;
-    peakUntilRef.current = 0;
-    peakStrengthRef.current = 0;
+    resetTracking();
     setState(idleState);
   };
 
   useEffect(() => pause, []);
 
-  const getMemberLevels = (volume: number, smoothedVolume: number, soundDurationMs: number, stability: number, peak: boolean): MemberLevels => {
-    const singingEnergy = clamp01((smoothedVolume - soundGate) / 0.42);
-    const isLoud = smoothedVolume > 0.68 || volume > 0.78;
-    const hasSound = soundDurationMs > 0;
-    const guitarProgress = clamp01((soundDurationMs - 350) / 280);
-    const bassProgress = clamp01((soundDurationMs - 750) / 360);
-    const keysProgress = clamp01((soundDurationMs - 1200) / 420);
-    const bassStable = stability > 0.54 || isLoud;
-    const keysStable = stability > 0.62 && smoothedVolume > 0.14;
-
-    return {
-      drums: hasSound || peak ? clamp01(0.38 + volume * 0.72 + (peak ? 0.35 : 0)) : 0,
-      guitar: hasSound && guitarProgress > 0 ? clamp01((0.28 + singingEnergy * 0.72) * guitarProgress) : 0,
-      bass: hasSound && bassStable && bassProgress > 0 ? clamp01((0.2 + singingEnergy * 0.8) * bassProgress) : 0,
-      keys: hasSound && keysStable && keysProgress > 0 ? clamp01((0.16 + singingEnergy * 0.84) * keysProgress) : 0,
-    };
-  };
-
-  const pushFrame = (rawVolume: number, mode: Exclude<InputMode, "idle">, forcedPeak = false) => {
+  const pushFrame = (rawVolume: number, mode: Exclude<InputMode, "idle">, pitch: number | null, detectedMouthShape: MouthShape, forcedPeak = false) => {
     const sensitivityValue = sensitivityRef.current;
     const volume = clamp01(rawVolume * (0.65 + sensitivityValue * 1.55));
     const previousSmooth = smoothRef.current;
@@ -125,28 +235,27 @@ function useBandInput() {
     if (history.length > 38) history.shift();
 
     const average = history.reduce((sum, item) => sum + item, 0) / Math.max(1, history.length);
-    const variance = history.reduce((sum, item) => sum + (item - average) ** 2, 0) / Math.max(1, history.length);
-    const deviation = Math.sqrt(variance);
-    const stability = clamp01(1 - deviation / Math.max(average, 0.08));
     const now = performance.now();
     const threshold = 0.1 + (1.25 - sensitivityValue) * 0.13;
     const isOnset = volume > threshold && volume > average * 1.62 && now - lastPeakAtRef.current > 130;
     const detectedPeak = forcedPeak || isOnset;
+    const hasSound = volume > soundGate || smoothedVolume > soundGate;
 
-    if (volume > soundGate) {
-      if (audibleSinceRef.current === null || now - lastAudibleAtRef.current > 120) {
-        audibleSinceRef.current = now;
-      }
+    if (hasSound) {
       lastAudibleAtRef.current = now;
     } else if (now - lastAudibleAtRef.current > 120) {
-      audibleSinceRef.current = null;
       peakUntilRef.current = 0;
       peakStrengthRef.current = 0;
     }
 
-    const audibleSince = audibleSinceRef.current;
-    const hasSound = audibleSince !== null;
-    const soundDurationMs = hasSound ? now - audibleSince : 0;
+    const silenceMs = hasSound ? 0 : now - lastAudibleAtRef.current;
+
+    if (pitch !== null) {
+      trustedPitchRef.current = pitch;
+      trustedPitchAtRef.current = now;
+    }
+
+    const trustedPitch = now - trustedPitchAtRef.current <= trustedPitchHoldMs ? trustedPitchRef.current : null;
 
     if (detectedPeak && hasSound) {
       lastPeakAtRef.current = now;
@@ -157,23 +266,45 @@ function useBandInput() {
     const peak = now < peakUntilRef.current;
     const peakProgress = peak ? (peakUntilRef.current - now) / 210 : 0;
     const peakStrength = peak ? peakStrengthRef.current * Math.max(0.25, peakProgress) : 0;
-    const memberLevels = getMemberLevels(volume, smoothedVolume, soundDurationMs, stability, peak);
+    const isChoir = hasSound && (smoothedVolume > choirVolumeGate || volume > choirInstantGate);
+    const activePart = getVoicePart(trustedPitch);
+    const displayPart = activePart ?? (hasSound ? "mid" : null);
+    const mouthShape = hasSound ? detectedMouthShape : "closed";
+    const singingEnergy = clamp01((smoothedVolume - soundGate) / 0.44);
+    const activeEnergy = clamp01(0.28 + singingEnergy * 0.72 + peakStrength * 0.18);
+    const choirEnergy = clamp01(0.48 + singingEnergy * 0.52 + peakStrength * 0.22);
+    const voiceLevels: VoiceLevels = { ...emptyVoiceLevels };
+
+    if (hasSound && isChoir) {
+      voiceLevels.low = choirEnergy * (displayPart === "low" ? 1 : 0.82);
+      voiceLevels.mid = choirEnergy * (displayPart === "mid" ? 1 : 0.82);
+      voiceLevels.high = choirEnergy * (displayPart === "high" ? 1 : 0.82);
+    } else if (hasSound && displayPart) {
+      voiceLevels[displayPart] = activeEnergy;
+    }
 
     setState({
       volume,
       smoothedVolume,
+      pitch,
+      trustedPitch,
       peak,
       peakStrength,
-      soundDurationMs,
-      stability,
-      memberLevels,
+      voiceLevels,
+      mouthShape,
       isActive: hasSound,
+      isChoir,
+      silenceMs,
+      activePart: displayPart,
       mode,
     });
   };
 
   const startMicrophone = async () => {
     pause();
+    const generation = inputGenerationRef.current + 1;
+    inputGenerationRef.current = generation;
+    lastAudibleAtRef.current = performance.now();
     setState({ ...idleState, mode: "microphone", error: undefined });
 
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -192,26 +323,35 @@ function useBandInput() {
           autoGainControl: false,
         },
       });
+
+      if (inputGenerationRef.current !== generation) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+
       const AudioContextClass = window.AudioContext || window.webkitAudioContext;
       const context = new AudioContextClass();
       const source = context.createMediaStreamSource(stream);
       const analyser = context.createAnalyser();
-      analyser.fftSize = 1024;
-      analyser.smoothingTimeConstant = 0.15;
+      analyser.fftSize = 2048;
+      analyser.smoothingTimeConstant = 0.12;
       source.connect(analyser);
 
-      const data = new Uint8Array(analyser.fftSize);
+      const data = new Float32Array(analyser.fftSize);
+      const frequencyData = new Float32Array(analyser.frequencyBinCount);
       const tick = () => {
-        analyser.getByteTimeDomainData(data);
+        analyser.getFloatTimeDomainData(data);
+        analyser.getFloatFrequencyData(frequencyData);
 
         let sum = 0;
         for (let index = 0; index < data.length; index += 1) {
-          const centered = (data[index] - 128) / 128;
-          sum += centered * centered;
+          sum += data[index] * data[index];
         }
 
         const rms = Math.sqrt(sum / data.length);
-        pushFrame(rms * 3.2, "microphone");
+        const pitch = detectPitch(data, context.sampleRate, rms);
+        const mouthShape = getMouthShape(frequencyData, context.sampleRate, rms, pitch);
+        pushFrame(rms * 3.2, "microphone", pitch, mouthShape);
 
         const runtime = runtimeRef.current;
         if (runtime) {
@@ -224,9 +364,12 @@ function useBandInput() {
         analyser,
         stream,
         data,
+        frequencyData,
         animationId: requestAnimationFrame(tick),
       };
     } catch (error) {
+      if (inputGenerationRef.current !== generation) return;
+
       const isDenied = error instanceof DOMException && error.name === "NotAllowedError";
       setState({
         ...idleState,
@@ -237,36 +380,37 @@ function useBandInput() {
 
   const startDemo = () => {
     pause();
-    let phase = 0;
-    let nextHitAt = performance.now() + 260;
-    let phraseUntil = performance.now() + 2800;
-    let silenceUntil = 0;
+    const startedAt = performance.now();
+
     const tick = () => {
       const now = performance.now();
-      phase += 0.055;
+      const elapsed = (now - startedAt) % 8600;
+      const phase = now * 0.006;
+      let demoPitch: number | null = null;
+      let demoMouthShape: MouthShape = "closed";
+      let base = 0;
+      let forcedPeak = false;
 
-      if (now > phraseUntil && silenceUntil === 0) {
-        silenceUntil = now + 320;
+      if (elapsed < 2000) {
+        demoPitch = 120;
+        demoMouthShape = "round";
+        base = 0.2 + Math.max(0, Math.sin(phase)) * 0.11;
+      } else if (elapsed < 4000) {
+        demoPitch = 260;
+        demoMouthShape = "open";
+        base = 0.23 + Math.max(0, Math.sin(phase + 0.7)) * 0.14;
+      } else if (elapsed < 6000) {
+        demoPitch = 520;
+        demoMouthShape = "wide";
+        base = 0.26 + Math.max(0, Math.sin(phase + 1.4)) * 0.16;
+      } else if (elapsed < 7600) {
+        demoPitch = 300;
+        demoMouthShape = elapsed % 420 < 180 ? "round" : "open";
+        base = 0.52 + Math.max(0, Math.sin(phase * 1.25)) * 0.14;
+        forcedPeak = elapsed < 6120;
       }
 
-      const isSilent = silenceUntil > 0 && now < silenceUntil;
-      if (silenceUntil > 0 && now >= silenceUntil) {
-        silenceUntil = 0;
-        phraseUntil = now + 2600 + Math.random() * 1800;
-        nextHitAt = now + 260;
-      }
-
-      const pulse = Math.max(0, Math.sin(phase * 1.35));
-      const wobble = Math.sin(phase * 0.34 + 1.2) * 0.035;
-      const hit = !isSilent && now > nextHitAt;
-      const hitBoost = hit ? 0.5 + Math.random() * 0.18 : 0;
-      const base = isSilent ? 0 : 0.16 + pulse * 0.1 + wobble + hitBoost;
-
-      if (hit) {
-        nextHitAt = now + 420 + Math.random() * 620;
-      }
-
-      pushFrame(base, "demo", hit);
+      pushFrame(base, "demo", demoPitch, demoMouthShape, forcedPeak);
       demoFrameRef.current = requestAnimationFrame(tick);
     };
 
@@ -289,25 +433,27 @@ declare global {
   }
 }
 
-type Musician = {
-  id: string;
+type ChoirMember = {
+  id: VoicePart;
   name: string;
-  instrument: string;
+  role: string;
   accent: string;
   body: string;
-  kind: MusicianKind;
+  hair: string;
+  scale: number;
 };
 
-const musicians: Musician[] = [
-  { id: "drummer", name: "鼓手", instrument: "破鼓", accent: "#ff5a3d", body: "#ffe0b8", kind: "drums" },
-  { id: "guitarist", name: "吉他手", instrument: "歪吉他", accent: "#36a3ff", body: "#f9d2ff", kind: "guitar" },
-  { id: "bassist", name: "贝斯手", instrument: "胖贝斯", accent: "#65c86b", body: "#d7e5ff", kind: "bass" },
-  { id: "keyboardist", name: "键盘手", instrument: "小键盘", accent: "#ffce3d", body: "#dff8d7", kind: "keys" },
+const choirMembers: ChoirMember[] = [
+  { id: "low", name: "低声部", role: "稳稳低音", accent: "#2f7a68", body: "#a9d9c8", hair: "#26201d", scale: 1.08 },
+  { id: "mid", name: "中声部", role: "领唱中音", accent: "#f06a4f", body: "#ffd2a8", hair: "#3b2a22", scale: 1 },
+  { id: "high", name: "高声部", role: "亮亮高音", accent: "#4f8ee8", body: "#c9dcff", hair: "#1f2630", scale: 0.92 },
 ];
 
 function App() {
-  const { state, sensitivity, setSensitivity, startMicrophone, startDemo, pause } = useBandInput();
+  const { state, sensitivity, setSensitivity, startMicrophone, startDemo, pause } = useChoirInput();
   const [beatId, setBeatId] = useState(0);
+  const isMicrophoneMode = state.mode === "microphone";
+  const isDemoMode = state.mode === "demo";
 
   useEffect(() => {
     if (state.peak) {
@@ -317,20 +463,29 @@ function App() {
 
   const statusText = useMemo(() => {
     if (state.error) return state.error;
-    if (state.mode === "microphone" && state.isActive) return "正在听声音";
-    if (state.mode === "demo" && state.isActive) return "演示模式正在演奏";
-    return "小乐队正在等你发出一点动静";
-  }, [state.error, state.isActive, state.mode]);
+    if (state.mode === "microphone" && state.isActive) return state.isChoir ? "三个人一起合唱" : "正在听你唱";
+    if (state.mode === "microphone" && state.silenceMs < listeningGraceMs) return "正在听你唱";
+    if (state.mode === "demo" && state.isActive) return state.isChoir ? "演示：全体合唱" : "演示：低中高轮流唱";
+    return "小合唱团正在等你开口";
+  }, [state.error, state.isActive, state.isChoir, state.mode, state.silenceMs]);
 
   return (
     <main className="app-shell">
-      <section className="stage-wrap" aria-label="声音驱动小乐队舞台">
+      <section className="stage-wrap" aria-label="声音驱动小合唱团舞台">
         <div className="stage-topline">
           <div>
-            <h1>潦草小乐队</h1>
+            <h1>潦草小合唱团</h1>
             <p>{statusText}</p>
           </div>
-          <div className={`mode-pill mode-${state.mode}`}>{state.mode === "demo" ? "演示" : state.mode === "microphone" ? "麦克风" : "待机"}</div>
+          <button
+            className="ghost-button top-demo-button"
+            type="button"
+            onClick={isDemoMode ? pause : startDemo}
+            aria-label={isDemoMode ? "退出演示模式" : "进入演示模式"}
+          >
+            <Radio size={18} />
+            {isDemoMode ? "退出演示模式" : "演示模式"}
+          </button>
         </div>
 
         <div
@@ -343,12 +498,11 @@ function App() {
             } as React.CSSProperties
           }
         >
-          <div className="stage-floor" />
-          <div className="band-line">
-            {musicians.map((musician, index) => (
-              <BandMember
-                key={musician.id}
-                musician={musician}
+          <div className="choir-line">
+            {choirMembers.map((member, index) => (
+              <ChoirMemberView
+                key={member.id}
+                member={member}
                 index={index}
                 input={state}
                 beatId={beatId}
@@ -358,23 +512,21 @@ function App() {
         </div>
       </section>
 
-      <section className="control-strip" aria-label="乐队控制台">
+      <section className="control-strip" aria-label="合唱团控制台">
         <div className="button-row">
-          <button className="primary-button" type="button" onClick={startMicrophone}>
-            <Mic size={18} />
-            开始听声音
-          </button>
-          <button className="ghost-button" type="button" onClick={startDemo}>
-            <Radio size={18} />
-            演示模式
-          </button>
-          <button className="ghost-button icon-only" type="button" onClick={pause} aria-label="暂停">
-            {state.isActive ? <Pause size={18} /> : <MicOff size={18} />}
+          <button
+            className="primary-button"
+            type="button"
+            onClick={isMicrophoneMode ? pause : startMicrophone}
+            aria-label={isMicrophoneMode ? "停止收音" : "开始收音"}
+          >
+            {isMicrophoneMode ? <Square size={18} /> : <Play size={18} />}
+            {isMicrophoneMode ? "停止" : "开始"}
           </button>
         </div>
 
         <div className="meter-block">
-          <span>输入强度</span>
+          <span>声音强度</span>
           <div className="meter" aria-hidden="true">
             <div style={{ width: `${Math.round(state.volume * 100)}%` }} />
           </div>
@@ -397,139 +549,121 @@ function App() {
   );
 }
 
-function BandMember({
-  musician,
+function ChoirMemberView({
+  member,
   index,
   input,
   beatId,
 }: {
-  musician: Musician;
+  member: ChoirMember;
   index: number;
-  input: BandInputState;
+  input: ChoirInputState;
   beatId: number;
 }) {
-  const memberLevel = input.memberLevels[musician.kind];
-  const isPlaying = memberLevel > 0.06;
-  const peak = musician.kind === "drums" || isPlaying ? input.peakStrength : 0;
-  const idleEnergy = input.isActive ? 0.03 : 0.018;
-  const energy = Math.max(idleEnergy, memberLevel);
-  const delay = index * 0.09;
-  const tempo = 1.25 - energy * 0.72;
+  const voiceLevel = input.voiceLevels[member.id];
+  const isSinging = voiceLevel > 0.06;
+  const isFeatured = input.activePart === member.id;
+  const peak = isSinging ? input.peakStrength : 0;
+  const idleEnergy = input.isActive ? 0.025 : 0.016;
+  const energy = Math.max(idleEnergy, voiceLevel);
+  const syncedMouth = clamp01(0.18 + ((input.smoothedVolume - soundGate) / 0.44) * 0.78 + input.peakStrength * 0.22);
+  const mouth = isSinging ? syncedMouth : 0;
+  const mouthShape = isSinging ? input.mouthShape : "closed";
+  const delay = index * 0.11;
+  const tempo = 1.35 - energy * 0.8;
   const memberStyle = {
-    "--accent": musician.accent,
-    "--body": musician.body,
+    "--accent": member.accent,
+    "--body": member.body,
+    "--hair": member.hair,
     "--energy-local": energy,
+    "--mouth": mouth,
     "--peak-local": peak,
     "--delay": `${delay}s`,
-    "--tempo": `${Math.max(0.48, tempo)}s`,
+    "--tempo": `${Math.max(0.5, tempo)}s`,
+    "--scale-local": member.scale,
   } as React.CSSProperties;
 
   return (
     <article
-      className={`band-member ${musician.kind} ${isPlaying ? "is-playing" : ""} ${peak > 0 ? "is-peaking" : ""}`}
+      className={`choir-member ${member.id} ${isSinging ? "is-singing" : ""} ${isFeatured ? "is-featured" : ""} ${peak > 0 ? "is-peaking" : ""}`}
       style={memberStyle}
       data-beat={beatId}
-      aria-label={`${musician.name}，${musician.instrument}`}
+      aria-label={`${member.name}，${member.role}`}
     >
-      <RoughMusician musician={musician} />
+      <ChoirPerson member={member} mouthShape={mouthShape} mouth={mouth} />
       <div className="member-caption">
-        <strong>{musician.name}</strong>
-        <span>{musician.instrument}</span>
+        <strong>{member.name}</strong>
+        <span>{member.role}</span>
       </div>
     </article>
   );
 }
 
-function RoughMusician({ musician }: { musician: Musician }) {
-  const instrument = {
-    drums: <Drums />,
-    guitar: <Guitar />,
-    bass: <Bass />,
-    keys: <Keys />,
-  }[musician.kind];
-
+function ChoirPerson({ member, mouthShape, mouth }: { member: ChoirMember; mouthShape: MouthShape; mouth: number }) {
   return (
-    <svg className="rough-person" viewBox="0 0 220 220" role="img" aria-hidden="true">
+    <svg className="choir-person" viewBox="0 0 220 220" role="img" aria-hidden="true">
       <g className="shadow">
-        <ellipse cx="112" cy="202" rx="62" ry="10" />
+        <ellipse cx="112" cy="202" rx="58" ry="10" />
       </g>
-      {instrument}
       <g className="person-body">
         <path className="leg left-leg" d="M92 137 C84 154 79 169 75 192" />
         <path className="leg right-leg" d="M122 137 C130 154 136 171 143 192" />
         <path className="shoe left-shoe" d="M65 193 C76 187 83 190 87 198" />
         <path className="shoe right-shoe" d="M133 197 C143 187 152 188 157 195" />
-        <path className="torso" d="M87 80 C107 65 132 72 139 98 C144 118 132 144 107 145 C82 143 72 100 87 80Z" />
+        <path className="torso" d="M83 82 C103 65 132 70 142 98 C151 126 133 148 108 146 C80 144 68 104 83 82Z" />
+        <path className="collar" d="M97 86 C105 97 116 97 125 86" />
+        <path className="badge" d="M129 107 C139 104 145 111 143 121 C134 125 126 119 129 107Z" />
         <g className="head-group">
-          <path className="neck" d="M105 78 C106 84 114 85 117 78" />
-          <circle className="head" cx="111" cy="52" r="29" />
-          <path className="hair" d="M87 42 C93 25 113 21 127 30 C139 38 142 51 135 63 C129 46 108 34 87 42Z" />
-          <path className="face" d="M98 52 C102 48 106 49 108 53 M119 52 C123 48 127 49 129 53 M104 64 C112 70 120 68 126 62" />
+          <path className="neck" d="M105 79 C106 86 115 87 118 79" />
+          <circle className="head" cx="111" cy="53" r="30" />
+          <HairShape part={member.id} />
+          <path className="face eyes" d="M97 51 C101 47 106 48 108 53 M119 52 C123 48 128 49 130 54" />
+          <Mouth shape={mouthShape} openness={mouth} />
         </g>
       </g>
       <g className="arms">
-        <path className="arm left-arm" d="M88 93 C62 95 48 110 39 128" />
-        <path className="arm right-arm" d="M134 95 C161 92 176 108 184 128" />
-        <circle className="hand left-hand" cx="39" cy="128" r="7" />
-        <circle className="hand right-hand" cx="184" cy="128" r="7" />
+        <path className="arm left-arm" d="M88 96 C67 105 55 121 49 141" />
+        <path className="arm right-arm" d="M135 96 C157 105 170 121 177 141" />
+        <circle className="hand left-hand" cx="49" cy="141" r="7" />
+        <circle className="hand right-hand" cx="177" cy="141" r="7" />
       </g>
-      <g className="motion-lines">
-        <path d="M41 48 C25 55 19 69 25 81" />
-        <path d="M181 45 C197 55 201 69 194 82" />
-        <path d="M105 13 C111 5 122 4 130 11" />
+      <g className="song-lines">
+        <path d="M39 59 C26 66 23 80 31 89" />
+        <path d="M181 57 C196 66 199 82 190 92" />
+        <path d="M105 15 C114 7 126 8 134 18" />
       </g>
     </svg>
   );
 }
 
-function Drums() {
-  return (
-    <g className="instrument drum-kit">
-      <ellipse cx="77" cy="158" rx="31" ry="17" />
-      <path d="M47 158 L50 188 M106 158 L103 188 M49 184 C64 195 91 195 104 184" />
-      <ellipse cx="145" cy="156" rx="35" ry="20" />
-      <path d="M111 156 L115 190 M178 156 L174 190 M116 184 C132 197 160 197 174 184" />
-      <path className="cymbal" d="M35 117 C52 107 72 107 90 117 C70 123 53 124 35 117Z" />
-      <path className="cymbal" d="M134 112 C155 102 180 103 198 114 C177 122 154 122 134 112Z" />
-    </g>
-  );
+function Mouth({ shape, openness }: { shape: MouthShape; openness: number }) {
+  const mouthStyle = { "--mouth": openness } as React.CSSProperties;
+
+  if (shape === "closed") {
+    return <path className="mouth mouth-closed" style={mouthStyle} d="M103 67 C109 70 118 70 124 67" />;
+  }
+
+  if (shape === "wide") {
+    return <path className="mouth mouth-wide" style={mouthStyle} d="M99 65 C106 60 121 60 128 65 C122 73 106 73 99 65Z" />;
+  }
+
+  if (shape === "round") {
+    return <path className="mouth mouth-round" style={mouthStyle} d="M105 65 C105 57 121 57 122 66 C122 76 105 76 105 65Z" />;
+  }
+
+  return <path className="mouth mouth-open" style={mouthStyle} d="M102 64 C107 58 120 58 124 64 C127 75 103 76 102 64Z" />;
 }
 
-function Guitar() {
-  return (
-    <g className="instrument stringed guitar-shape">
-      <path d="M66 131 C50 116 56 94 78 93 C86 74 113 76 120 98 C143 98 148 126 128 139 C108 153 82 147 66 131Z" />
-      <path d="M112 102 L171 64" />
-      <path d="M162 57 L184 47" />
-      <path d="M77 120 C92 130 110 130 126 118" />
-      <circle cx="95" cy="116" r="10" />
-    </g>
-  );
-}
+function HairShape({ part }: { part: VoicePart }) {
+  if (part === "low") {
+    return <path className="hair" d="M84 47 C88 29 102 19 120 22 C139 25 148 43 139 62 C130 49 110 40 84 47Z" />;
+  }
 
-function Bass() {
-  return (
-    <g className="instrument stringed bass-shape">
-      <path d="M70 133 C54 118 62 91 87 96 C98 73 128 81 127 108 C147 118 138 145 113 148 C94 151 81 143 70 133Z" />
-      <path d="M116 105 L174 48" />
-      <path d="M167 41 L190 31" />
-      <path d="M86 117 C101 130 118 128 130 115" />
-      <circle cx="102" cy="119" r="9" />
-      <path d="M122 111 C139 91 154 76 176 50" />
-    </g>
-  );
-}
+  if (part === "high") {
+    return <path className="hair" d="M85 44 C93 24 113 20 125 31 C133 24 143 31 139 44 C135 57 119 38 85 44Z" />;
+  }
 
-function Keys() {
-  return (
-    <g className="instrument keyboard-shape">
-      <path d="M54 132 L168 118 L182 153 L67 171 Z" />
-      <path d="M65 141 L174 128" />
-      <path d="M78 139 L83 164 M93 137 L98 162 M108 135 L113 160 M123 133 L128 158 M138 132 L143 156 M153 130 L158 154" />
-      <path className="bell" d="M166 83 C183 73 198 85 193 103 C184 103 173 98 166 83Z" />
-      <path className="bell-stick" d="M162 92 L133 124" />
-    </g>
-  );
+  return <path className="hair" d="M85 43 C91 25 113 19 130 30 C142 39 143 54 136 65 C129 45 108 35 85 43Z" />;
 }
 
 export { App };

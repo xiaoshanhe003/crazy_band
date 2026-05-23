@@ -38,7 +38,7 @@ button {
 }
 
 .stage-wrap {
-  width: min(1180px, calc(100vw - 28px));
+  width: min(1080px, calc(100vw - 28px));
   margin: 0 auto;
   padding: 24px 0 18px;
   display: flex;
@@ -55,7 +55,7 @@ button {
 
 h1 {
   margin: 0;
-  font-size: clamp(2rem, 6vw, 5rem);
+  font-size: clamp(1.8rem, 4.2vw, 3.8rem);
   line-height: 0.95;
   letter-spacing: 0;
 }
@@ -66,25 +66,6 @@ h1 {
   font-size: 1rem;
 }
 
-.mode-pill {
-  min-width: 78px;
-  height: 34px;
-  display: grid;
-  place-items: center;
-  border: 2px solid #27201d;
-  background: #fffaf0;
-  box-shadow: 4px 4px 0 #27201d;
-  font-weight: 800;
-}
-
-.mode-microphone {
-  background: #dff8d7;
-}
-
-.mode-demo {
-  background: #ffec9a;
-}
-
 .stage {
   position: relative;
   min-height: min(62vh, 610px);
@@ -92,54 +73,47 @@ h1 {
   align-items: end;
   padding: 28px 0 34px;
   overflow: hidden;
-  background: transparent;
 }
 
-.stage::before {
-  content: none;
-}
-
-.stage-floor {
-  display: none;
-}
-
-.band-line {
+.choir-line {
   position: relative;
   z-index: 1;
   width: 100%;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   align-items: end;
-  gap: clamp(10px, 2vw, 24px);
+  gap: clamp(14px, 3vw, 42px);
 }
 
-.band-member {
-  --bounce: calc(var(--energy-local) * -30px - var(--peak-local) * 14px);
+.choir-member {
+  --bounce: calc(var(--energy-local) * -28px - var(--peak-local) * 13px);
   min-width: 0;
   display: grid;
   justify-items: center;
   gap: 8px;
   transform-origin: 50% 100%;
-  animation: member-bob var(--tempo) ease-in-out infinite;
+  animation: choir-sway var(--tempo) ease-in-out infinite;
   animation-delay: var(--delay);
 }
 
-.band-member.is-peaking {
-  animation-name: member-bob, peak-pop;
+.choir-member.is-peaking {
+  animation-name: choir-sway, choir-pop;
   animation-duration: var(--tempo), 240ms;
   animation-timing-function: ease-in-out, cubic-bezier(0.2, 1.7, 0.35, 0.96);
 }
 
-.rough-person {
-  width: min(100%, 245px);
+.choir-person {
+  width: min(100%, 250px);
   aspect-ratio: 1;
   overflow: visible;
+  transform: scale(var(--scale-local));
+  transform-origin: 50% 100%;
   filter: drop-shadow(4px 7px 0 rgba(35, 28, 24, 0.14));
 }
 
-.rough-person path,
-.rough-person circle,
-.rough-person ellipse {
+.choir-person path,
+.choir-person circle,
+.choir-person ellipse {
   vector-effect: non-scaling-stroke;
 }
 
@@ -150,8 +124,7 @@ h1 {
 
 .person-body,
 .arms,
-.instrument,
-.motion-lines {
+.song-lines {
   stroke: #241e1b;
   stroke-width: 5.5;
   stroke-linecap: round;
@@ -162,6 +135,14 @@ h1 {
   fill: var(--body);
 }
 
+.collar {
+  fill: none;
+}
+
+.badge {
+  fill: var(--accent);
+}
+
 .head,
 .hand,
 .neck {
@@ -169,93 +150,73 @@ h1 {
 }
 
 .hair {
-  fill: #27201c;
+  fill: var(--hair);
 }
 
 .face,
 .leg,
 .shoe,
 .arm,
-.motion-lines path {
+.song-lines path {
   fill: none;
-}
-
-.instrument path,
-.instrument ellipse,
-.instrument circle {
-  fill: var(--accent);
-}
-
-.instrument .cymbal,
-.instrument .bell {
-  fill: #ffe274;
-}
-
-.stringed path:nth-child(n + 2),
-.keyboard-shape path:nth-child(n + 2),
-.drum-kit path {
-  fill: none;
-}
-
-.keyboard-shape path:first-child {
-  fill: #fff3d1;
 }
 
 .head-group {
   transform-origin: 111px 78px;
-  animation: head-wobble calc(var(--tempo) * 1.35) ease-in-out infinite;
+  animation: head-wobble calc(var(--tempo) * 1.28) ease-in-out infinite;
+}
+
+.mouth {
+  fill: #341814;
+  stroke: #241e1b;
+  stroke-width: 4;
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+  transform: scaleX(calc(0.9 + var(--mouth) * 0.25)) scaleY(calc(0.75 + var(--mouth) * 0.8));
+  transition: transform 80ms linear;
+}
+
+.mouth-closed {
+  fill: none;
+  transform: scaleX(1) scaleY(calc(0.65 + var(--mouth) * 0.2));
+}
+
+.mouth-wide {
+  transform: scaleX(calc(0.95 + var(--mouth) * 0.45)) scaleY(calc(0.65 + var(--mouth) * 0.35));
+}
+
+.mouth-round {
+  transform: scaleX(calc(0.72 + var(--mouth) * 0.18)) scaleY(calc(0.95 + var(--mouth) * 0.85));
 }
 
 .arms {
-  transform-origin: 111px 106px;
+  transform-origin: 111px 105px;
+  animation: arm-float calc(var(--tempo) * 1.1) ease-in-out infinite;
 }
 
-.left-arm,
-.right-arm {
-  transform-origin: center;
+.choir-member.low.is-singing .arms {
+  animation-name: arm-open-low;
 }
 
-.drums.is-playing .left-arm {
-  animation: drum-left calc(var(--tempo) * 0.75) linear infinite;
+.choir-member.mid.is-singing .arms {
+  animation-name: arm-pulse-mid;
 }
 
-.drums.is-playing .right-arm {
-  animation: drum-right calc(var(--tempo) * 0.75) linear infinite;
+.choir-member.high.is-singing .arms {
+  animation-name: arm-lift-high;
 }
 
-.drums.is-peaking .arms {
-  animation: drum-hit 180ms ease-out;
-}
-
-.guitar.is-playing .arms {
-  animation: strum calc(var(--tempo) * 0.55) linear infinite;
-}
-
-.guitar.is-peaking .rough-person {
-  animation: guitar-lean 230ms ease-out;
-}
-
-.bass.is-playing .rough-person {
-  animation: bass-sink calc(var(--tempo) * 1.5) ease-in-out infinite;
-}
-
-.bass.is-peaking .right-leg {
-  animation: stomp 190ms ease-out;
-}
-
-.keys.is-playing .arms {
-  animation: key-smash calc(var(--tempo) * 0.72) ease-in-out infinite;
-}
-
-.keys.is-peaking .rough-person {
-  animation: key-jump 220ms ease-out;
-}
-
-.motion-lines {
-  opacity: calc(var(--energy-local) * 1.2 + var(--peak-local));
+.song-lines {
+  opacity: calc(var(--mouth) * 1.15 + var(--peak-local));
   fill: none;
-  transform-origin: 110px 110px;
-  animation: scribble 280ms steps(2, end) infinite;
+  transform-origin: 110px 80px;
+  animation: song-scribble 280ms steps(2, end) infinite;
+}
+
+.choir-member.is-featured .choir-person {
+  filter:
+    drop-shadow(0 0 10px color-mix(in srgb, var(--accent) 40%, transparent))
+    drop-shadow(4px 7px 0 rgba(35, 28, 24, 0.14));
 }
 
 .member-caption {
@@ -270,7 +231,7 @@ h1 {
 
 .member-caption strong {
   display: block;
-  font-size: clamp(0.92rem, 1.7vw, 1.08rem);
+  font-size: clamp(0.96rem, 1.7vw, 1.1rem);
 }
 
 .member-caption span {
@@ -281,7 +242,7 @@ h1 {
 }
 
 .control-strip {
-  width: min(1180px, calc(100vw - 28px));
+  width: min(1080px, calc(100vw - 28px));
   margin: 0 auto 18px;
   padding: 12px;
   display: grid;
@@ -303,6 +264,7 @@ h1 {
 .primary-button,
 .ghost-button {
   height: 42px;
+  min-width: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -323,10 +285,10 @@ h1 {
   background: #f5e8cf;
 }
 
-.icon-only {
-  min-width: 42px;
-  width: 42px;
-  padding: 0;
+.top-demo-button {
+  flex: 0 0 auto;
+  min-width: 118px;
+  background: #ffec9a;
 }
 
 .primary-button:active,
@@ -353,7 +315,7 @@ h1 {
 
 .meter div {
   height: 100%;
-  background: repeating-linear-gradient(90deg, #65c86b 0 14px, #ffce3d 14px 24px, #ff5a3d 24px 34px);
+  background: linear-gradient(90deg, #2f7a68 0 34%, #f06a4f 34% 67%, #4f8ee8 67%);
   transition: width 70ms linear;
 }
 
@@ -372,26 +334,27 @@ h1 {
 }
 
 .sensitivity input {
+  min-width: 0;
   width: 100%;
   accent-color: #ff704f;
 }
 
-@keyframes member-bob {
+@keyframes choir-sway {
   0%,
   100% {
-    transform: translateY(0) rotate(calc(var(--energy-local) * -4deg));
+    transform: translateY(0) rotate(calc(var(--energy-local) * -3deg));
   }
-  48% {
-    transform: translateY(var(--bounce)) rotate(calc(var(--energy-local) * 5deg));
+  50% {
+    transform: translateY(var(--bounce)) rotate(calc(var(--energy-local) * 4deg));
   }
 }
 
-@keyframes peak-pop {
+@keyframes choir-pop {
   0% {
     transform: translateY(0) scale(1) rotate(0deg);
   }
   55% {
-    transform: translateY(calc(var(--peak-local) * -28px)) scale(calc(1 + var(--peak-local) * 0.08)) rotate(calc(var(--peak-local) * -8deg));
+    transform: translateY(calc(var(--peak-local) * -24px)) scale(calc(1 + var(--peak-local) * 0.08)) rotate(calc(var(--peak-local) * -6deg));
   }
   100% {
     transform: translateY(0) scale(1) rotate(0deg);
@@ -401,98 +364,54 @@ h1 {
 @keyframes head-wobble {
   0%,
   100% {
-    transform: rotate(calc(var(--energy-local) * -8deg));
-  }
-  50% {
-    transform: rotate(calc(var(--energy-local) * 10deg));
-  }
-}
-
-@keyframes drum-left {
-  0%,
-  100% {
-    transform: translateY(0) rotate(0deg);
-  }
-  50% {
-    transform: translateY(calc(var(--energy-local) * -17px - var(--peak-local) * 24px)) rotate(calc(var(--energy-local) * -14deg - var(--peak-local) * 16deg));
-  }
-}
-
-@keyframes drum-right {
-  0%,
-  100% {
-    transform: translateY(0) rotate(0deg);
-  }
-  50% {
-    transform: translateY(calc(var(--energy-local) * -20px - var(--peak-local) * 28px)) rotate(calc(var(--energy-local) * 13deg + var(--peak-local) * 18deg));
-  }
-}
-
-@keyframes drum-hit {
-  0% {
-    transform: translateY(0);
-  }
-  45% {
-    transform: translateY(calc(var(--peak-local) * -24px)) rotate(calc(var(--peak-local) * 8deg));
-  }
-  100% {
-    transform: translateY(0);
-  }
-}
-
-@keyframes strum {
-  0%,
-  100% {
     transform: rotate(calc(var(--energy-local) * -7deg));
   }
   50% {
-    transform: rotate(calc(var(--energy-local) * 12deg + var(--peak-local) * 10deg));
+    transform: rotate(calc(var(--energy-local) * 9deg));
   }
 }
 
-@keyframes guitar-lean {
+@keyframes arm-float {
   0%,
   100% {
-    transform: rotate(0deg);
+    transform: translateY(0) rotate(calc(var(--energy-local) * -2deg));
   }
   50% {
-    transform: rotate(calc(var(--peak-local) * -13deg)) translateY(calc(var(--peak-local) * -14px));
+    transform: translateY(calc(var(--energy-local) * -6px)) rotate(calc(var(--energy-local) * 2deg));
   }
 }
 
-@keyframes bass-sink {
+@keyframes arm-open-low {
   0%,
   100% {
-    transform: translateY(0) rotate(calc(var(--energy-local) * 3deg));
+    transform: translateY(0) rotate(calc(var(--energy-local) * -4deg));
   }
   50% {
-    transform: translateY(calc(var(--energy-local) * 14px)) rotate(calc(var(--energy-local) * -4deg));
+    transform: translateY(calc(var(--energy-local) * 5px)) rotate(calc(var(--energy-local) * 7deg));
   }
 }
 
-@keyframes stomp {
-  50% {
-    transform: translateY(calc(var(--peak-local) * 14px));
-  }
-}
-
-@keyframes key-smash {
+@keyframes arm-pulse-mid {
   0%,
   100% {
     transform: translateY(0) rotate(calc(var(--energy-local) * 5deg));
   }
   50% {
-    transform: translateY(calc(var(--energy-local) * -16px)) rotate(calc(var(--energy-local) * -8deg));
+    transform: translateY(calc(var(--energy-local) * -14px)) rotate(calc(var(--energy-local) * -7deg));
   }
 }
 
-@keyframes key-jump {
+@keyframes arm-lift-high {
+  0%,
+  100% {
+    transform: translateY(0) rotate(calc(var(--energy-local) * 6deg));
+  }
   50% {
-    transform: translateY(calc(var(--peak-local) * -30px)) rotate(calc(var(--peak-local) * 8deg));
+    transform: translateY(calc(var(--energy-local) * -22px)) rotate(calc(var(--energy-local) * -11deg));
   }
 }
 
-@keyframes scribble {
+@keyframes song-scribble {
   50% {
     transform: translateX(4px) rotate(2deg);
   }
@@ -500,7 +419,7 @@ h1 {
 
 @media (max-width: 820px) {
   .stage-wrap {
-    width: min(100vw - 20px, 620px);
+    width: min(620px, calc(100vw - 20px));
     padding-top: 14px;
   }
 
@@ -513,13 +432,24 @@ h1 {
     padding: 18px 0 24px;
   }
 
-  .band-line {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 4px 10px;
+  .choir-line {
+    width: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 2px 10px;
   }
 
-  .rough-person {
-    width: min(100%, 180px);
+  .choir-member {
+    width: calc(50% - 5px);
+  }
+
+  .choir-person {
+    width: min(42vw, 168px);
+  }
+
+  .choir-member.high {
+    width: min(50%, 210px);
   }
 
   .member-caption {
@@ -527,7 +457,7 @@ h1 {
   }
 
   .control-strip {
-    width: min(100vw - 20px, 620px);
+    width: min(620px, calc(100vw - 20px));
     grid-template-columns: 1fr;
     gap: 12px;
     margin-bottom: 12px;
@@ -535,13 +465,17 @@ h1 {
 
   .button-row {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 42px;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .primary-button,
   .ghost-button {
     min-width: 0;
-    padding: 0 8px;
+    gap: 5px;
+    overflow: hidden;
+    padding: 0 5px;
+    font-size: 0.86rem;
+    white-space: nowrap;
   }
 }
 
@@ -552,7 +486,7 @@ h1 {
   }
 
   h1 {
-    font-size: 2.4rem;
+    font-size: 2rem;
   }
 
   .stage-topline p {
@@ -563,8 +497,20 @@ h1 {
     min-height: 60vh;
   }
 
-  .rough-person {
-    width: min(100%, 150px);
+  .choir-line {
+    gap: 0 6px;
+  }
+
+  .choir-member {
+    width: calc(50% - 3px);
+  }
+
+  .choir-person {
+    width: min(39vw, 150px);
+  }
+
+  .choir-member.high {
+    width: min(58%, 176px);
   }
 
   .member-caption span {
@@ -572,12 +518,17 @@ h1 {
   }
 
   .button-row {
-    grid-template-columns: 1fr 1fr 42px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
   }
 
   .primary-button,
   .ghost-button {
-    font-size: 0.9rem;
+    gap: 5px;
+    overflow: hidden;
+    padding: 0 5px;
+    font-size: 0.82rem;
+    white-space: nowrap;
   }
 
   .meter-block {
